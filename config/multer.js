@@ -106,3 +106,33 @@ const unifiedUpload = multer({
 
 module.exports.unifiedUpload = unifiedUpload;
 
+// ==================== ADJUNTOS DE FORMULARIOS ====================
+// Archivos que mandan los clientes (requerimientos). No se sirven públicamente.
+const ADJUNTOS_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.pdf']);
+const ADJUNTOS_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'application/pdf']);
+
+function crearUploadAdjuntos(destino) {
+  return multer({
+    storage: multer.diskStorage({
+      destination: (req, file, cb) => {
+        fs.mkdirSync(destino, { recursive: true });
+        cb(null, destino);
+      },
+      filename: (req, file, cb) => {
+        const ext = path.extname(file.originalname).toLowerCase();
+        const randomStr = Math.random().toString(36).substring(2, 11);
+        cb(null, `${Date.now()}-${randomStr}${ext}`);
+      }
+    }),
+    fileFilter: (req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (ADJUNTOS_EXT.has(ext) && ADJUNTOS_MIME.has(file.mimetype)) return cb(null, true);
+      cb(new Error('Tipo de archivo no permitido. Solo JPG, PNG, GIF o PDF.'), false);
+    },
+    limits: { fileSize: 10 * 1024 * 1024, files: 5 } // 10MB
+  });
+}
+
+module.exports.crearUploadAdjuntos = crearUploadAdjuntos;
+module.exports.PRIVATE_DIR = path.join(__dirname, '../uploads/privado');
+

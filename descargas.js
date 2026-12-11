@@ -1,9 +1,16 @@
 const express = require('express');
 const router = express.Router();
 const db = require('./db');
+const { verifyToken } = require('./middleware/auth');
 
-router.get('/descargas/:codigo', (req, res) => {
+const ADMIN = 'ZZ2006';
+
+// Requiere login: cada cliente solo ve sus descargas (el admin puede ver cualquiera)
+router.get('/descargas/:codigo', verifyToken, (req, res) => {
   const codigo = req.params.codigo;
+  if (req.user.codigo !== codigo && req.user.codigo !== ADMIN) {
+    return res.status(403).json({ error: 'No tiene acceso a estas descargas.' });
+  }
 
   const sql = `
     SELECT DW001002 AS solucion, DW001003 AS nombre, DW001004 AS imagen, DW001005 AS programa, DW001006 AS manual

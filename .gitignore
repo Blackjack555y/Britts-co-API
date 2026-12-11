@@ -1,2 +1,7 @@
 .env
 .env.example
+
+# Copias locales fuera de git
+*.zip
+Britts-co/
+Trabajo/

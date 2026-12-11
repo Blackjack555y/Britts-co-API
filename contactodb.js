@@ -2,8 +2,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('./db');
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
+const { requireAdmin } = require('./middleware/auth');
 
 // === Generar código para contacto (similar a requerimientos) ===
 function generarCodigoContacto() {
@@ -19,23 +18,12 @@ function generarCodigoContacto() {
   return `${prefijo}${fechaStr}${sufijo}`;
 }
 
-// Multer opcional (no se espera archivo pero no falla si llega)
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const dir = 'uploads/contacto';
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    cb(null, dir);
-  },
-  filename: (req, file, cb) => {
-    const unique = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, unique + path.extname(file.originalname));
-  }
-});
-const upload = multer({ storage });
+// El formulario de contacto no lleva archivos: se rechaza cualquiera que llegue
+const sinArchivos = multer().none();
 
 // === POST /api/contactodb ===
 // Guarda un mensaje de contacto en DBW00004
-router.post('/', upload.single('archivo'), (req, res) => {
+router.post('/', sinArchivos, (req, res) => {
   try {
     const { nombre, email, asunto, mensaje } = req.body;
     if (!nombre || !email || !asunto || !mensaje) {
@@ -43,7 +31,6 @@ router.post('/', upload.single('archivo'), (req, res) => {
     }
 
     const codigo = generarCodigoContacto();
-    const archivoRuta = req.file ? req.file.path : null;
 
     const sql = `
       INSERT INTO DBW00004
@@ -51,10 +38,9 @@ router.post('/', upload.single('archivo'), (req, res) => {
       VALUES (?, ?, ?, ?, ?)
     `; // Estado usa default de la tabla (si existiera)
 
-    const mensajeFinal = `${mensaje}${archivoRuta ? '\n\nArchivo adjunto: ' + archivoRuta : ''}`;
-    console.log('📤 Insertando contacto:', { codigo, nombre, email, asunto });
+        console.log('📤 Insertando contacto:', codigo);
 
-    db.query(sql, [codigo, nombre, email, asunto, mensajeFinal], (err) => {
+    db.query(sql, [codigo, nombre, email, asunto, mensaje], (err) => {
       if (err) {
         console.error('❌ Error al insertar contacto:', err);
         return res.status(500).json({ error: 'Error al guardar el contacto.' });
@@ -68,8 +54,8 @@ router.post('/', upload.single('archivo'), (req, res) => {
   }
 });
 
-// === GET /api/contactodb y /api/contactodb/:codigo ===
-router.get(['/', '/:codigo'], (req, res) => {
+// === GET /api/contactodb y /api/contactodb/:codigo (solo admin) ===
+router.get(['/', '/:codigo'], requireAdmin, (req, res) => {
   const codigo = req.params.codigo || null;
   let sql = `
     SELECT Contacto, Nombre, Correo, Asunto, Mensaje, created_at

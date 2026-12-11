@@ -1,9 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const db = require('./db');
-const multer = require('multer');
 const path = require('path');
-const fs = require('fs');
+const { crearUploadAdjuntos, PRIVATE_DIR } = require('./config/multer');
+const { requireAdmin } = require('./middleware/auth');
 
 // === Función para generar el código de requerimiento ===
 function generarCodigoRequerimiento() {
@@ -23,29 +23,8 @@ function generarCodigoRequerimiento() {
   return `${prefijo}${fechaStr}${codigo}`;
 }
 
-// === Configuración de multer para subir archivos ===
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const uploadDir = 'uploads/requerimientos';
-    if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-    cb(null, uploadDir);
-  },
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, uniqueSuffix + path.extname(file.originalname));
-  }
-});
-
-const upload = multer({
-  storage,
-  fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!['.jpg', '.jpeg', '.png', '.pdf'].includes(ext)) {
-      return cb(new Error('Tipo de archivo no permitido'), false);
-    }
-    cb(null, true);
-  }
-});
+// === Subida de archivos: tipo/tamaño limitados, carpeta NO pública ===
+const upload = crearUploadAdjuntos(path.join(PRIVATE_DIR, 'requerimientos'));
 
 // === POST /api/requerimientosdb ===
 // Registrar un nuevo requerimiento
@@ -59,7 +38,7 @@ router.post('/', upload.single('archivo'), (req, res) => {
 
     // 🔹 Aquí usamos tu nueva función
     const requerimiento = generarCodigoRequerimiento();
-    const archivoRuta = req.file ? req.file.path : null;
+    const archivoRuta = req.file ? path.relative(__dirname, req.file.path) : null;
 
     const sql = `
       INSERT INTO DBW00002
@@ -67,9 +46,7 @@ router.post('/', upload.single('archivo'), (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `; // Estado usa default de la tabla
 
-    console.log('📤 Insertando requerimiento:', {
-      requerimiento, email, asunto, tipo, solucion, programa, version, detalle, contacto
-    });
+    console.log('📤 Insertando requerimiento:', requerimiento);
 
     db.query(sql, [
       requerimiento,
@@ -101,9 +78,9 @@ router.post('/', upload.single('archivo'), (req, res) => {
   }
 });
 
-// === GET /api/requerimientosdb y /api/requerimientosdb/:codigo ===
-
-router.get(['/', '/:codigo'], (req, res) => {
+// === GET /api/requerimientosdb y /api/requerimientosdb/:codigo (solo admin) ===
+// :codigo filtra por Solucion (ej. 'SION-Gyrex')
+router.get(['/', '/:codigo'], requireAdmin, (req, res) => {
   const codigo = req.params.codigo || null;
 
   let sql = `

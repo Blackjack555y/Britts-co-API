@@ -2,7 +2,11 @@
 require('dotenv').config();
 const jwt = require('jsonwebtoken');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'britts-co-secret-2025-change-in-production';
+// Sin secreto no hay forma segura de firmar tokens: mejor no arrancar.
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET || JWT_SECRET.length < 32) {
+  throw new Error('JWT_SECRET no está definido (o tiene menos de 32 caracteres). Configúralo en .env / Render.');
+}
 const JWT_EXPIRES = '24h';
 
 /**
@@ -54,4 +58,7 @@ function verifyAdmin(req, res, next) {
   next();
 }
 
-module.exports = { generateToken, verifyToken, verifyAdmin, JWT_SECRET };
+// Atajo: token válido + admin
+const requireAdmin = [verifyToken, verifyAdmin];
+
+module.exports = { generateToken, verifyToken, verifyAdmin, requireAdmin };

@@ -4,6 +4,13 @@ const nodemailer = require('nodemailer');
 const multer = require('multer');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+// Falla al arrancar si falta JWT_SECRET (ver middleware/auth.js)
+const { generateToken, requireAdmin } = require('./middleware/auth');
+const { crearUploadAdjuntos } = require('./config/multer');
+const { escapeHtml, textoAHtml, limpiarAsunto } = require('./lib/html');
 
 const app = express();
 
@@ -28,21 +35,29 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Configuración de multer para archivos
-const storage = multer.diskStorage({
-  destination: 'uploads/',
-  filename: (req, file, cb) => {
-    cb(null, `${Date.now()}-${file.originalname}`);
+// Adjuntos del formulario por correo: se guardan en una carpeta temporal
+// del sistema (no pública) y se borran después de enviar el correo.
+const uploadCorreo = crearUploadAdjuntos(path.join(os.tmpdir(), 'britts-formulario'));
+// Formularios sin archivos: rechaza cualquier archivo que llegue
+const sinArchivos = multer().none();
+
+// Un solo transporter para toda la app
+const transporter = nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: 587,
+  secure: false, // usar STARTTLS
+  auth: {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS
   }
 });
-const upload = multer({ storage });
 
 // Función para generar código
 function generarCodigoRequerimiento() {
   const prefijo = "BRT";
   const fecha = new Date();
   const dia = String(fecha.getDate()).padStart(2, '0');
-  const mes = String(fecha.getMonth() + 1).padStart(2, '0'); 
+  const mes = String(fecha.getMonth() + 1).padStart(2, '0');
   const anio = String(fecha.getFullYear()).slice(-2);
 
   const fechaStr = `${anio}${mes}${dia}`;
@@ -56,7 +71,7 @@ function generarCodigoRequerimiento() {
 }
 
 // Ruta para procesar el formulario
-app.post('/api/formulario', upload.single('archivo'), async (req, res) => {
+app.post('/api/formulario', uploadCorreo.single('archivo'), async (req, res) => {
   const {
     email,
     asunto,
@@ -71,38 +86,28 @@ app.post('/api/formulario', upload.single('archivo'), async (req, res) => {
   const file = req.file;
   const codigoReq = generarCodigoRequerimiento();
 
-  // Crear transportador
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: 587,
-    secure: false, // usar STARTTLS
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS
-    }
-  });
-
-  // Contenido del mensaje
+  // Contenido del mensaje (todo lo que viene del usuario va escapado)
   const mailOptions = {
     from: `"Formulario Web" <${process.env.SMTP_FROM}>`,
     to: process.env.SMTP_TO,
-    subject: `Nuevo requerimiento: ${asunto} (Código: ${codigoReq})`,
+    replyTo: email || undefined,
+    subject: `Nuevo requerimiento: ${limpiarAsunto(asunto)} (Código: ${codigoReq})`,
     html: `
       <h2>Nuevo requerimiento recibido</h2>
       <p><strong>Código:</strong> ${codigoReq}</p>
-      <p><strong>Correo:</strong> ${email}</p>
-      <p><strong>Asunto:</strong> ${asunto}</p>
-      <p><strong>Tipo:</strong> ${tipo}</p>
-      <p><strong>Solución:</strong> ${solucion}</p>
-      <p><strong>Programa:</strong> ${programa}</p>
-      <p><strong>Versión:</strong> ${version}</p>
-      <p><strong>Detalle:</strong><br>${detalle}</p>
-      <p><strong>Contacto:</strong> ${contacto}</p>
+      <p><strong>Correo:</strong> ${escapeHtml(email)}</p>
+      <p><strong>Asunto:</strong> ${escapeHtml(asunto)}</p>
+      <p><strong>Tipo:</strong> ${escapeHtml(tipo)}</p>
+      <p><strong>Solución:</strong> ${escapeHtml(solucion)}</p>
+      <p><strong>Programa:</strong> ${escapeHtml(programa)}</p>
+      <p><strong>Versión:</strong> ${escapeHtml(version)}</p>
+      <p><strong>Detalle:</strong><br>${textoAHtml(detalle)}</p>
+      <p><strong>Contacto:</strong> ${escapeHtml(contacto)}</p>
     `,
     attachments: file
       ? [
           {
-            filename: file.originalname,
+            filename: path.basename(file.originalname),
             path: file.path
           }
         ]
@@ -115,6 +120,9 @@ app.post('/api/formulario', upload.single('archivo'), async (req, res) => {
   } catch (err) {
     console.error('Error al enviar correo:', err);
     res.status(500).json({ message: 'Error al enviar el correo.' });
+  } finally {
+    // El adjunto ya viajó en el correo: no lo guardamos
+    if (file) fs.unlink(file.path, () => {});
   }
 });
 
@@ -137,9 +145,9 @@ app.use('/', descargasRoute);
 const anuncios = require('./anuncios');
 app.use('/api/anuncios', anuncios);
 
-// Servir archivos estáticos con caché duradera
-const uploadsRoot = path.join(__dirname, 'uploads');
-app.use('/uploads', express.static(uploadsRoot, {
+// Servir SOLO las imágenes de anuncios/carruseles (públicas) con caché duradera.
+// Los adjuntos de clientes (uploads/requerimientos, uploads/contacto, uploads/privado) NO se sirven.
+const staticOpts = {
   maxAge: '30d',
   etag: true,
   immutable: true,
@@ -147,36 +155,29 @@ app.use('/uploads', express.static(uploadsRoot, {
     // 30 días en segundos
     res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
   }
-}));
+};
+app.use('/uploads/anuncios', express.static(path.join(__dirname, 'uploads', 'anuncios'), staticOpts));
+app.use('/uploads/carousels', express.static(path.join(__dirname, 'uploads', 'carousels'), staticOpts));
 
 // Formulario de contacto (email-only legacy endpoint)
 
-app.post('/api/contacto', upload.single('archivo'), async (req, res) => {
+app.post('/api/contacto', sinArchivos, async (req, res) => {
   const { nombre, email, asunto, mensaje } = req.body;
 
 
   const codigoContacto = generarCodigoRequerimiento(); // puedes cambiar el prefijo si quieres
 
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: 587,
-    secure: false,
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS
-    }
-  });
-
   const mailOptions = {
     from: `"Contacto Web" <${process.env.SMTP_FROM}>`,
     to: process.env.SMTP_TO,
-    subject: `Nuevo mensaje de contacto: ${asunto}`,
+    replyTo: email || undefined,
+    subject: `Nuevo mensaje de contacto: ${limpiarAsunto(asunto)}`,
     html: `
       <h2>Nuevo mensaje desde el formulario de contacto</h2>
-      <p><strong>Nombre:</strong> ${nombre}</p>
-      <p><strong>Correo:</strong> ${email}</p>
-      <p><strong>Asunto:</strong> ${asunto}</p>
-      <p><strong>Mensaje:</strong><br>${mensaje}</p>
+      <p><strong>Nombre:</strong> ${escapeHtml(nombre)}</p>
+      <p><strong>Correo:</strong> ${escapeHtml(email)}</p>
+      <p><strong>Asunto:</strong> ${escapeHtml(asunto)}</p>
+      <p><strong>Mensaje:</strong><br>${textoAHtml(mensaje)}</p>
     `,
   };
 
@@ -189,20 +190,18 @@ app.post('/api/contacto', upload.single('archivo'), async (req, res) => {
   }
 });
 
-// DBW00001 legacy query endpoint
-app.get('/api/dbw00001', (req, res) => {
-  db.query('SELECT * FROM DBW00001', (err, results) => {
+// DBW00001 legacy query endpoint (solo admin)
+app.get('/api/dbw00001', requireAdmin, (req, res) => {
+  db.query('SELECT * FROM DBW00001', [], (err, results) => {
     if (err) {
       console.error('❌ Error:', err);  // muestra error completo
       return res.status(500).json({ error: 'Error consultando la base de datos' });
     }
-    console.log('✅ Resultados:', results);  // muestra datos obtenidos
     res.json(results);
   });
 });
 
 const { verificarLogin } = require('./login');
-const { generateToken } = require('./middleware/auth');
 
 app.post('/api/login', (req, res) => {
   const { usuario, contrasena } = req.body;
@@ -228,11 +227,26 @@ app.post('/api/login', (req, res) => {
   }
 });
 
+// === MANEJO DE ERRORES ===
+// Errores de subida (tipo/tamaño de archivo) → 400 en JSON, el resto → 500 en JSON
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    const mensajes = {
+      LIMIT_FILE_SIZE: 'El archivo supera el tamaño máximo permitido.',
+      LIMIT_FILE_COUNT: 'Se enviaron demasiados archivos.',
+      LIMIT_UNEXPECTED_FILE: 'Este formulario no acepta archivos en ese campo.'
+    };
+    return res.status(400).json({ success: false, error: mensajes[err.code] || err.message, message: mensajes[err.code] || err.message });
+  }
+  if (err && /tipo de archivo/i.test(err.message || '')) {
+    return res.status(400).json({ success: false, error: err.message, message: err.message });
+  }
+  console.error('❌ Error no manejado:', err);
+  res.status(500).json({ success: false, error: 'Error interno del servidor', message: 'Error interno del servidor' });
+});
+
 // === INICIAR SERVIDOR ===
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Servidor corriendo en el puerto ${PORT}`);
 });
-
-
-
